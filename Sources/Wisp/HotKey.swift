@@ -12,13 +12,21 @@ struct HotKey: Equatable, Sendable {
     )
 
     /// Human-readable string like "⌥Space" or "⌃⇧F".
-    var displayString: String {
+    var displayString: String { displayName() }
+
+    func displayName(language: String? = nil) -> String {
         var s = ""
         if (modifiers & UInt32(controlKey)) != 0 { s += "⌃" }
         if (modifiers & UInt32(optionKey))  != 0 { s += "⌥" }
         if (modifiers & UInt32(shiftKey))   != 0 { s += "⇧" }
         if (modifiers & UInt32(cmdKey))     != 0 { s += "⌘" }
-        s += Self.keyName(for: keyCode)
+        if keyCode == UInt32(kVK_Space) {
+            s += L10n.text("Space", language: language)
+        } else if let name = Self.keyMap[Int(keyCode)] {
+            s += name
+        } else {
+            s += L10n.text("Key%u", keyCode, language: language)
+        }
         return s
     }
 
@@ -42,7 +50,7 @@ struct HotKey: Equatable, Sendable {
             kVK_Space, kVK_Tab,
         ]
         guard reserved.contains(Int(hotKey.keyCode)) else { return nil }
-        return "\(hotKey.displayString) is a system shortcut. Add ⌥ or ⌃ to it."
+        return L10n.text("%@ is a system shortcut. Add ⌥ or ⌃ to it.", hotKey.displayString)
     }
 
     /// The shortcut as an NSMenuItem key equivalent, or nil for keys a

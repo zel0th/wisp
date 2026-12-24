@@ -65,7 +65,7 @@ struct MinimalTextEditor: NSViewRepresentable {
         textView.isAutomaticTextReplacementEnabled = false
         textView.textContainerInset = .zero
         textView.textContainer?.lineFragmentPadding = 0
-        textView.setAccessibilityLabel("Scratchpad")
+        textView.setAccessibilityLabel(L10n.text("Scratchpad"))
         textView.string = text
         textView.textStorage?.delegate = context.coordinator
         context.coordinator.observeWidth(of: scrollView, textView: textView)
@@ -434,7 +434,7 @@ struct MinimalTextEditor: NSViewRepresentable {
             let start = min(edited.location, ns.length)
             let end = min(max(start, NSMaxRange(edited)), ns.length)
             let lines = ns.lineRange(for: NSRange(location: start, length: end - start))
-            guard ns.range(of: "remind me", options: .caseInsensitive, range: lines).location != NSNotFound
+            guard Reminders.containsReminderPrefix(ns, in: lines)
                     || before.map({ draftReminders.contains($0) }) == true
                     || befores?.contains(where: { draftReminders.contains($0) }) == true else { return }
             var edited: [(line: String, range: NSRange)] = []

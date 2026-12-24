@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Carbon.HIToolbox
+import Dispatch
 
 /// In-process smoke tests for the pure-logic parts of Wisp.
 ///
@@ -33,6 +34,48 @@ enum SelfTests {
                 print("✗ \(name)")
             }
         }
+
+        // MARK: - Localization
+
+        check("localization: Russian selected for regional preference",
+              L10n.language(for: ["ru-RU", "en"]) == "ru")
+        check("localization: unsupported language falls back to English",
+              L10n.language(for: ["fr-FR", "en"]) == "en")
+        check("localization: English unchanged",
+              L10n.text("Open Wisp", language: "en") == "Open Wisp")
+        check("localization: Russian menu label",
+              L10n.text("Open Wisp", language: "ru") == "Открыть Wisp")
+        check("localization: English keyboard help unchanged",
+              L10n.text("Text size (⌘- / ⌘=)", language: "en") == "Text size (⌘- / ⌘=)")
+        check("localization: interpolation retains arbitrary heading",
+              L10n.text("Jump to “%@”", "Section 100%", language: "ru") == "Перейти к «Section 100%»")
+        check("localization: reminder date format",
+              L10n.text("sent %@", "9:00 AM", language: "en") == "sent 9:00 AM"
+                && L10n.text("sent %@", "9:00", language: "ru") == "отправлено 9:00")
+        check("localization: unknown keys pass through unchanged",
+              L10n.text("20% of 150 =", language: "ru") == "20% of 150 =")
+        check("localization: English reminder command is unchanged",
+              L10n.text("Remind me in 10 minutes …", language: "ru") == "Remind me in 10 minutes …")
+        check("localization: separate Russian reminder help preserves accepted grammar",
+              L10n.text("Reminders in Russian — start a line with Напомни мне", language: "ru")
+                == "Напоминания на русском — начните строку с «Напомни мне»"
+                && L10n.text("Напомни мне через 10 минут …", language: "en") == "Напомни мне через 10 минут …"
+                && L10n.text("Напомни мне завтра в 15:00 …", language: "ru") == "Напомни мне завтра в 15:00 …")
+        check("localization: storage recovery warning is available in Russian",
+              L10n.text("Couldn't keep a copy in History", language: "ru") == "Не удалось сохранить копию в истории")
+        check("localization: help menu labels match actions",
+              L10n.text("Font", language: "ru") == "Шрифт"
+                && L10n.text("Reveal in Finder", language: "ru") == "Показать в Finder")
+        check("localization: Russian hotkey names and unknown-key fallback",
+              HotKey.default.displayName(language: "ru") == "⌥Пробел"
+                && HotKey(keyCode: 9999, modifiers: UInt32(cmdKey)).displayName(language: "ru") == "⌘Клавиша 9999")
+        check("localization: singular and plural in English",
+              L10n.words(1, language: "en") == "1 word" && L10n.words(2, language: "en") == "2 words")
+        let russianCounts = [(0, "0 слов"), (1, "1 слово"), (2, "2 слова"), (4, "4 слова"),
+                             (5, "5 слов"), (11, "11 слов"), (14, "14 слов"), (21, "21 слово"),
+                             (22, "22 слова"), (25, "25 слов"), (111, "111 слов")]
+        check("localization: Russian word count across plural boundaries",
+              russianCounts.allSatisfy { L10n.words($0.0, language: "ru") == $0.1 })
 
         // MARK: - SmartEditing: horizontal rule trigger
 
@@ -156,7 +199,7 @@ enum SelfTests {
         check("HotKey.default modifiers = option",
               HotKey.default.modifiers == UInt32(optionKey))
         check("HotKey.default display = '⌥Space'",
-              HotKey.default.displayString == "⌥Space")
+              HotKey.default.displayName(language: "en") == "⌥Space")
 
         let cmdShiftP = HotKey(
             keyCode: UInt32(kVK_ANSI_P),
@@ -172,7 +215,7 @@ enum SelfTests {
 
         let unknown = HotKey(keyCode: 9999, modifiers: UInt32(cmdKey))
         check("unknown keyCode falls back",
-              unknown.displayString == "⌘Key9999")
+              unknown.displayName(language: "en") == "⌘Key9999")
 
         check("carbonModifiers cmd",
               HotKey.carbonModifiers(from: [.command]) == UInt32(cmdKey))
@@ -622,6 +665,76 @@ enum SelfTests {
         check("inbox: filename sorts by time",
               Inbox.filename(at: Date(timeIntervalSince1970: 1_000))
                 < Inbox.filename(at: Date(timeIntervalSince1970: 2_000)))
+
+        let inboxRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wisp-inbox-tests-\(UUID().uuidString)")
+        let inboxDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let inboxBase = Inbox.filename(at: inboxDate)
+        let inboxStem = String(inboxBase.dropLast(Inbox.suffix.count))
+        let inboxFM = FileManager.default
+        do {
+            defer { try? inboxFM.removeItem(at: inboxRoot) }
+            let first = try Inbox.archive(text: "first\n", at: inboxDate, in: inboxRoot)
+            let second = try Inbox.archive(text: "second", at: inboxDate, in: inboxRoot)
+            check("inbox: first archive retains the timestamp filename", first.lastPathComponent == inboxBase)
+            check("inbox: a collision keeps the numeric suffix", second.lastPathComponent == "\(inboxStem)-1.md")
+            let firstText = try String(contentsOf: first, encoding: .utf8)
+            let secondText = try String(contentsOf: second, encoding: .utf8)
+            check("inbox: both files retain their exact text", firstText == "first\n" && secondText == "second")
+
+            // Fixed occupied destinations exercise the exclusive-rename
+            // retry deterministically, even when no other writer is running.
+            let alias = inboxRoot.appendingPathComponent("\(inboxStem)-2.md")
+            try inboxFM.createSymbolicLink(at: alias, withDestinationURL: first)
+            let third = try Inbox.archive(text: "third", at: inboxDate, in: inboxRoot)
+            let viaAlias = try String(contentsOf: alias, encoding: .utf8)
+            check("inbox: occupied symbolic-link name is not replaced",
+                  third.lastPathComponent == "\(inboxStem)-3.md" && viaAlias == "first\n"
+                    && (try? inboxFM.destinationOfSymbolicLink(atPath: alias.path)) != nil)
+
+            // The old existence probe also missed dangling symlinks.
+            let dangling = inboxRoot.appendingPathComponent("\(inboxStem)-4.md")
+            let absent = inboxRoot.appendingPathComponent("absent")
+            try inboxFM.createSymbolicLink(at: dangling, withDestinationURL: absent)
+            let originalLinkTarget = try inboxFM.destinationOfSymbolicLink(atPath: dangling.path)
+            let directory = inboxRoot.appendingPathComponent("\(inboxStem)-5.md")
+            try inboxFM.createDirectory(at: directory, withIntermediateDirectories: false)
+            let fourth = try Inbox.archive(text: "fourth", at: inboxDate, in: inboxRoot)
+            let linkTarget = try inboxFM.destinationOfSymbolicLink(atPath: dangling.path)
+            var isDirectory: ObjCBool = false
+            check("inbox: dangling link and directory each occupy an archive name",
+                  fourth.lastPathComponent == "\(inboxStem)-6.md"
+                    && linkTarget == originalLinkTarget && !inboxFM.fileExists(atPath: absent.path)
+                    && inboxFM.fileExists(atPath: directory.path, isDirectory: &isDirectory)
+                    && isDirectory.boolValue)
+
+            let concurrent = inboxRoot.appendingPathComponent("concurrent")
+            try inboxFM.createDirectory(at: concurrent, withIntermediateDirectories: false)
+            let count = 16
+            DispatchQueue.concurrentPerform(iterations: count) { i in
+                _ = try? Inbox.archive(text: "thought \(i)", at: inboxDate, in: concurrent)
+            }
+            let filed = try inboxFM.contentsOfDirectory(at: concurrent, includingPropertiesForKeys: nil)
+            let contents = try Set(filed.map { try String(contentsOf: $0, encoding: .utf8) })
+            let expectedNames = Set([inboxBase] + (1..<count).map { "\(inboxStem)-\($0).md" })
+            check("inbox: concurrent archives publish all unique timestamp names",
+                  Set(filed.map(\.lastPathComponent)) == expectedNames)
+            check("inbox: concurrent archives preserve every complete thought",
+                  contents == Set((0..<count).map { "thought \($0)" }))
+            let entries = try inboxFM.contentsOfDirectory(atPath: inboxRoot.path)
+            check("inbox: staging directories removed",
+                  !entries.contains { $0.hasPrefix(".wisp-inbox-") })
+
+            let blocked = inboxRoot.appendingPathComponent("not-a-directory")
+            try "do not replace".write(to: blocked, atomically: true, encoding: .utf8)
+            let failed = (try? Inbox.archive(text: "unsaved", at: inboxDate, in: blocked)) == nil
+            let blockedText = try String(contentsOf: blocked, encoding: .utf8)
+            check("inbox: storage error throws without replacing the existing file",
+                  failed && blockedText == "do not replace")
+        } catch {
+            print("Inbox test fixture failed: \(error)")
+            check("inbox: test fixture completed", false)
+        }
 
         // MARK: - Transparency
 
@@ -1308,6 +1421,67 @@ enum SelfTests {
         }
         func due(_ reading: Reminders.Reading?) -> Date? { if case .at(let d)? = reading { return d } else { return nil } }
 
+        // Russian deliberately has an exact, small grammar, independent
+        // of the Mac's language or NSDataDetector's real clock.
+        let russianRelative = "Напомни мне через 10 минут проверить почту"
+        let russianTomorrow = "Напомни мне завтра в 15:00 позвонить"
+        check("Russian reminder: markers, case, and exact prefix",
+              Reminders.body(ofLine: "- [ ] НАПОМНИ МНЕ: через 10 минут проверить почту") == "через 10 минут проверить почту"
+                && Reminders.isReminder("2. " + russianTomorrow)
+                && !Reminders.isReminder("- [x] " + russianRelative)
+                && !Reminders.isReminder("Я просил напомни мне завтра")
+                && !Reminders.isReminder("Напомни мнешь завтра"))
+        let russianMarked = ("  - [ ] " + russianRelative) as NSString
+        check("Russian reminder: both fast paths find the prefix",
+              Reminders.mightBeReminder(russianMarked, NSRange(location: 0, length: russianMarked.length))
+                && Reminders.containsReminderPrefix(russianMarked, in: NSRange(location: 0, length: russianMarked.length)))
+        check("Russian reminder: elapsed minutes and hours",
+              due(readAt(russianRelative)) == thursday.addingTimeInterval(600)
+                && due(readAt("Напомни мне через 2 часа")) == thursday.addingTimeInterval(7200)
+                && due(readAt("Напомни мне через 1 минуту")) == thursday.addingTimeInterval(60))
+        check("Russian reminder: named day and exact 24-hour clock",
+              clock(due(readAt(russianTomorrow))) == "10/9 15:00"
+                && clock(due(readAt("Напомни мне сегодня в 17:05"))) == "10/8 17:05"
+                && clock(due(readAt("Напомни мне послезавтра в 0:05"))) == "10/10 0:05"
+                && readAt("Напомни мне сегодня в 9:00") == .past)
+        let yearEnd = karachi.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 23, minute: 55))!
+        let yearStart = karachi.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 0, minute: 5))!
+        check("Russian reminder: both forms cross the year boundary",
+              due(readAt("Напомни мне через 10 минут", yearEnd)) == yearStart
+                && due(readAt("Напомни мне завтра в 00:05", yearEnd)) == yearStart)
+        for line in [
+            "Напомни мне завтра", "Напомни мне 15:00", "Напомни мне в 15:00",
+            "Напомни мне завтра в 24:00", "Напомни мне завтра в 15:60",
+            "Напомни мне завтра в 15:00:30", "Напомни мне завтра в 15:001",
+            "Напомни мне через 0 минут", "Напомни мне через -2 часа", "Напомни мне через 2.5 часа",
+            "Напомни мне через 99999999999999999999999999999999999 часов",
+            "Напомни мне через 10 минут 30 секунд", "Напомни мне через 10 минут или 20 минут",
+            "Напомни мне через 10 минут каждый день", "Напомни мне завтра в 15:00 или в 16:00",
+            "Напомни мне через 10 минут, а лучше через 20 минут",
+            "Напомни мне завтра в 15:00 позвонить или в 16:00",
+            "Напомни мне через 10 минут проверять почту каждый день",
+            "Напомни мне завтра в 15:00 вечера", "Напомни мне через 10-20 минут",
+            "Напомни мне проверить почту через 10 минут", "Напомни мне tomorrow at 3pm",
+        ] {
+            check("Russian reminder: rejects unsupported or ambiguous time: " + line, readAt(line) == .noTime)
+        }
+        check("Russian reminder: task text never changes the opening time",
+              clock(due(readAt("Напомни мне завтра в 15:00 обсудить встречу сегодня в 19:00"))) == "10/9 15:00")
+        let russianSpaced = Reminders.read("Напомни мне через  10   минут проверить почту", now: thursday, calendar: karachi)
+        check("Russian reminder: normalised phrase and notification text",
+              russianSpaced?.phrase == "через 10 минут"
+                && Reminders.task(ofLine: russianRelative, phrase: "через 10 минут") == "Проверить почту"
+                && Reminders.task(ofLine: russianTomorrow, phrase: "завтра в 15:00") == "Позвонить")
+        var newYork = Calendar(identifier: .gregorian)
+        newYork.timeZone = TimeZone(identifier: "America/New_York")!
+        let beforeSpring = newYork.date(from: DateComponents(year: 2026, month: 3, day: 7, hour: 12))!
+        let beforeAutumn = newYork.date(from: DateComponents(year: 2026, month: 10, day: 31, hour: 12))!
+        let afterSpring = newYork.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 3, minute: 30))!
+        check("Russian reminder: DST gap and fold are rejected instead of guessed",
+              Reminders.read("Напомни мне завтра в 02:30", now: beforeSpring, calendar: newYork)?.reading == .noTime
+                && Reminders.read("Напомни мне завтра в 01:30", now: beforeAutumn, calendar: newYork)?.reading == .noTime
+                && due(Reminders.read("Напомни мне завтра в 03:30", now: beforeSpring, calendar: newYork)?.reading) == afterSpring)
+
         check("time: in 10 minutes", due(readAt("Remind me in 10 minutes to check this")) == thursday.addingTimeInterval(600))
         check("time: in 2 hours", due(readAt("Remind me in 2 hours")) == thursday.addingTimeInterval(7200))
         check("time: in half an hour", due(readAt("Remind me in half an hour to stretch")) == thursday.addingTimeInterval(1800))
@@ -1569,7 +1743,7 @@ enum SelfTests {
               Reminders.describe(on(10, 8, 14, 42), now: on(10, 8, 11, 16), calendar: gmt, locale: Locale(identifier: "en_GB")) == "14:42")
         check("label: due and sent read differently",
               Reminders.Label.due(on(10, 8, 14, 42)).text(now: on(10, 8, 11, 16), calendar: gmt, locale: us).hasPrefix("\u{2192} ")
-                && Reminders.Label.sent(on(10, 8, 9, 0)).text(now: on(10, 8, 11, 16), calendar: gmt, locale: us).hasPrefix("sent "))
+                && Reminders.Label.sent(on(10, 8, 9, 0)).text(now: on(10, 8, 11, 16), calendar: gmt, locale: us) == L10n.text("sent %@", "9:00 AM"))
 
         // MARK: - Reminders: the store
 
@@ -2002,6 +2176,39 @@ enum SelfTests {
         remCoordinator.commitDraftReminders(in: remView, includingCaretLine: true)
         check("editor: Return after a line from another Mac doesn't set it here",
               typingStore.reminders.count == 2 && typingStore.label(forLine: synced) == .notOnThisMac)
+
+        // Russian uses the same real editor draft and finished-line
+        // path, not a second store or a notification on file load.
+        let russianScheduler = FakeReminderScheduler()
+        let russianStore = ReminderStore(fileURL: storeFolder.appendingPathComponent("ru.json"), scheduler: russianScheduler)
+        let russianView = CaretTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        let russianCoordinator = MinimalTextEditor.Coordinator(text: Binding(get: { russianView.string }, set: { _ in }))
+        russianCoordinator.reminderStore = russianStore
+        russianCoordinator.textView = russianView
+        russianView.delegate = russianCoordinator
+        russianView.textStorage?.delegate = russianCoordinator
+        russianStore.loaded(russianTomorrow)
+        russianCoordinator.adopt(russianTomorrow, in: russianView)
+        russianView.setSelectedRange(NSRange(location: (russianTomorrow as NSString).length, length: 0))
+        russianView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        russianCoordinator.finishEditing()
+        check("Russian editor: a synced line stays unset after Return",
+              russianStore.reminders.isEmpty && russianScheduler.scheduled.isEmpty
+                && russianStore.label(forLine: russianTomorrow) == .notOnThisMac)
+        russianCoordinator.adopt("", in: russianView)
+        russianView.setSelectedRange(NSRange(location: 0, length: 0))
+        for ch in russianRelative { russianView.insertText(String(ch), replacementRange: russianView.selectedRange()) }
+        check("Russian editor: nothing is set mid-line", russianStore.reminders.isEmpty)
+        russianView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        check("Russian editor: a finished line schedules through the existing store once",
+              russianStore.reminders.count == 1 && russianStore.reminders.first?.line == russianRelative
+                && russianScheduler.scheduled.count == 1)
+        for ch in "Напомни мне через 10 минут или 20 минут" {
+            russianView.insertText(String(ch), replacementRange: russianView.selectedRange())
+        }
+        russianView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        check("Russian editor: ambiguous time sets nothing and asks nothing",
+              russianStore.reminders.count == 1 && russianScheduler.scheduled.count == 1 && russianScheduler.requests == 0)
 
         // Filing the note or quitting finishes the line being written.
         remCoordinator.observeReminders(in: remView)
@@ -2611,6 +2818,120 @@ enum SelfTests {
         check("moved on: a file that appeared where there was none",
               EditorModel.diskMovedOn(fileMTime: wrote, lastLoadedMTime: nil))
         check("moved on: no file, nothing to keep", !EditorModel.diskMovedOn(fileMTime: nil, lastLoadedMTime: wrote))
+
+        // MARK: - Mandatory safety snapshots and unsaved recovery
+
+        // A regular file in place of the History directory fails
+        // consistently even for an account that can bypass permissions.
+        // All note, history and draft paths below are disposable.
+        let protectionRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wisp-protection-\(UUID().uuidString)")
+        let protectionFM = FileManager.default
+        let protectedNote = protectionRoot.appendingPathComponent("scratchpad.md")
+        let protectedHistory = protectionRoot.appendingPathComponent("History")
+        let oldNote = String(repeating: "old ", count: 30)
+        let remoteNote = "Other writer's local text"
+        let localNote = "New unsaved text"
+        let invalidNote = Data([0xFF, 0xFE, 0x00, 0xD8])
+        do {
+            try protectionFM.createDirectory(at: protectionRoot, withIntermediateDirectories: true)
+            try Data([0x42]).write(to: protectedHistory)
+
+            func snapshotContents() -> [Data] {
+                let files = (try? protectionFM.contentsOfDirectory(at: protectedHistory, includingPropertiesForKeys: nil)) ?? []
+                return files.compactMap { try? Data(contentsOf: $0) }
+            }
+            func blockedSave(_ label: String, old: String, new: String, moved: Bool, disk: Data) {
+                let prepared = (try? disk.write(to: protectedNote)) != nil
+                var ranWrite = false
+                var sawProtectionError = false
+                do {
+                    try Snapshots.saveProtectingHistory(
+                        old: old, new: new, diskMovedOn: moved, at: protectedNote, in: protectedHistory
+                    ) {
+                        ranWrite = true
+                        try new.write(to: protectedNote, atomically: true, encoding: .utf8)
+                    }
+                } catch Snapshots.ProtectionError.historyUnavailable {
+                    sawProtectionError = true
+                } catch {}
+                check("protection: \(label) leaves note bytes untouched when History fails",
+                      prepared && sawProtectionError && !ranWrite &&
+                      (try? Data(contentsOf: protectedNote)) == disk)
+            }
+
+            blockedSave("other writer", old: "original", new: localNote, moved: true, disk: Data(remoteNote.utf8))
+            blockedSave("raw bytes", old: "original", new: localNote, moved: true, disk: invalidNote)
+            blockedSave("large shrink", old: oldNote, new: "", moved: false, disk: Data(oldNote.utf8))
+
+            // A simple edit needs no mandatory snapshot and is not
+            // blocked by an unusable History directory.
+            let normal = try Snapshots.saveProtectingHistory(
+                old: "original", new: localNote, diskMovedOn: false, at: protectedNote, in: protectedHistory
+            ) { try localNote.write(to: protectedNote, atomically: true, encoding: .utf8) }
+            check("protection: normal edits still save", !normal &&
+                  (try? Data(contentsOf: protectedNote)) == Data(localNote.utf8))
+
+            var refusedReload = false
+            do {
+                try Snapshots.preserveBeforeReload(text: oldNote, in: protectedHistory)
+            } catch { refusedReload = true }
+            check("protection: reload protection reports failed History", refusedReload)
+
+            try protectionFM.removeItem(at: protectedHistory)
+            try Data(remoteNote.utf8).write(to: protectedNote)
+            var bothPreservedBeforeWrite = false
+            let kept = try Snapshots.saveProtectingHistory(
+                old: oldNote, new: "", diskMovedOn: true, at: protectedNote, in: protectedHistory
+            ) {
+                let copies = snapshotContents()
+                bothPreservedBeforeWrite = copies.contains(Data(remoteNote.utf8))
+                    && copies.contains(Data(oldNote.utf8))
+                    && (try? Data(contentsOf: protectedNote)) == Data(remoteNote.utf8)
+                try "".write(to: protectedNote, atomically: true, encoding: .utf8)
+            }
+            check("protection: both writers' texts are in History before overwrite",
+                  kept && bothPreservedBeforeWrite &&
+                  (try? Data(contentsOf: protectedNote)) == Data())
+            try invalidNote.write(to: protectedNote)
+            let keptBytes = try Snapshots.saveProtectingHistory(
+                old: "", new: localNote, diskMovedOn: true, at: protectedNote, in: protectedHistory
+            ) { try localNote.write(to: protectedNote, atomically: true, encoding: .utf8) }
+            check("protection: non-UTF-8 note is backed up exactly", keptBytes && snapshotContents().contains(invalidNote))
+
+            // The actual write may still fail after a successful backup.
+            // It must not be reported as saved and the kept bytes remain.
+            enum SimulatedWriteError: Error { case cannotWrite }
+            try Data(remoteNote.utf8).write(to: protectedNote)
+            var actualWriteError = false
+            do {
+                try Snapshots.saveProtectingHistory(
+                    old: "original", new: localNote, diskMovedOn: true, at: protectedNote, in: protectedHistory
+                ) { throw SimulatedWriteError.cannotWrite }
+            } catch SimulatedWriteError.cannotWrite {
+                actualWriteError = true
+            } catch {}
+            check("protection: primary write failure stays a failure after safe backup",
+                  actualWriteError && snapshotContents().contains(Data(remoteNote.utf8)) &&
+                  (try? Data(contentsOf: protectedNote)) == Data(remoteNote.utf8))
+
+            let failedDraft = protectionRoot.appendingPathComponent("FailedSave-test.md")
+            let previousDraft = protectionRoot.appendingPathComponent("FailedSave-previous.md")
+            try "earlier session".write(to: previousDraft, atomically: true, encoding: .utf8)
+            try Snapshots.keepFailedDraft(text: "typed once", at: failedDraft)
+            try Snapshots.keepFailedDraft(text: "typed again", at: failedDraft)
+            check("protection: repeated failed saves retain one current local draft without replacing an earlier draft",
+                  (try? Data(contentsOf: failedDraft)) == Data("typed again".utf8) &&
+                  (try? Data(contentsOf: previousDraft)) == Data("earlier session".utf8))
+            var refusedDraft = false
+            do {
+                try Snapshots.keepFailedDraft(text: "can't persist", at: previousDraft.appendingPathComponent("blocked.md"))
+            } catch { refusedDraft = true }
+            check("protection: a failed draft write is reported rather than pretending it succeeded", refusedDraft)
+        } catch {
+            check("protection: fixture or expected successful save failed: \(error)", false)
+        }
+        try? protectionFM.removeItem(at: protectionRoot)
 
         // MARK: - Summary
 
