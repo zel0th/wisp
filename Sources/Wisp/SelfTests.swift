@@ -66,9 +66,15 @@ enum SelfTests {
         check("localization: help menu labels match actions",
               L10n.text("Font", language: "ru") == "Шрифт"
                 && L10n.text("Reveal in Finder", language: "ru") == "Показать в Finder")
+        check("localization: Russian Space hotkey name",
+              HotKey.default.displayName(language: "ru") == "⌥Пробел")
         check("localization: Russian hotkey names and unknown-key fallback",
               HotKey.default.displayName(language: "ru") == "⌥Пробел"
                 && HotKey(keyCode: 9999, modifiers: UInt32(cmdKey)).displayName(language: "ru") == "⌘Клавиша 9999")
+        let largestUnmappedKey = HotKey(keyCode: UInt32.max, modifiers: UInt32(cmdKey))
+        check("localization: unknown key codes retain ungrouped decimal identifiers",
+              largestUnmappedKey.displayName(language: "en") == "⌘Key4294967295"
+                && largestUnmappedKey.displayName(language: "ru") == "⌘Клавиша 4294967295")
         check("localization: singular and plural in English",
               L10n.words(1, language: "en") == "1 word" && L10n.words(2, language: "en") == "2 words")
         let russianCounts = [(0, "0 слов"), (1, "1 слово"), (2, "2 слова"), (4, "4 слова"),
@@ -1741,9 +1747,20 @@ enum SelfTests {
         check("label: another year shows the year", shown(on(1, 5, 9, 0, year: 2027)) == "Jan 5, 2027 9:00 AM")
         check("label: a 24-hour Mac gets a 24-hour clock",
               Reminders.describe(on(10, 8, 14, 42), now: on(10, 8, 11, 16), calendar: gmt, locale: Locale(identifier: "en_GB")) == "14:42")
+        let dueDate = on(10, 8, 14, 42)
+        let sentDate = on(10, 8, 9, 0)
+        let labelNow = on(10, 8, 11, 16)
+        let dueLabel = Reminders.Label.due(dueDate).text(now: labelNow, calendar: gmt, locale: us)
+        let sentLabel = Reminders.Label.sent(sentDate).text(now: labelNow, calendar: gmt, locale: us)
+        let sentTime = Reminders.describe(sentDate, now: labelNow, calendar: gmt, locale: us)
+        // As with shown(), ICU may separate the time and AM/PM with U+202F.
+        // Verify the exact formatted time is retained, and compare the whole
+        // label with a normalized expectation as well.
         check("label: due and sent read differently",
-              Reminders.Label.due(on(10, 8, 14, 42)).text(now: on(10, 8, 11, 16), calendar: gmt, locale: us).hasPrefix("\u{2192} ")
-                && Reminders.Label.sent(on(10, 8, 9, 0)).text(now: on(10, 8, 11, 16), calendar: gmt, locale: us) == L10n.text("sent %@", "9:00 AM"))
+              dueLabel.hasPrefix("\u{2192} ")
+                && dueLabel.replacingOccurrences(of: "\u{202F}", with: " ") == "→ 2:42 PM"
+                && sentLabel == L10n.text("sent %@", sentTime)
+                && sentLabel.replacingOccurrences(of: "\u{202F}", with: " ") == L10n.text("sent %@", "9:00 AM"))
 
         // MARK: - Reminders: the store
 

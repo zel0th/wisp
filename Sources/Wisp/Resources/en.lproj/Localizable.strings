@@ -60,7 +60,7 @@
 "Internal error" = "Internal error";
 "Italic" = "Italic";
 "Jump to “%@”" = "Jump to “%@”";
-"Key%u" = "Key%u";
+"Key%@" = "Key%@";
 "Keyboard shortcuts and formatting" = "Keyboard shortcuts and formatting";
 "Large Text" = "Large Text";
 "Largest Text" = "Largest Text";

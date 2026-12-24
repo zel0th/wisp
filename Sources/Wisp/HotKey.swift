@@ -25,7 +25,9 @@ struct HotKey: Equatable, Sendable {
         } else if let name = Self.keyMap[Int(keyCode)] {
             s += name
         } else {
-            s += L10n.text("Key%u", keyCode, language: language)
+            // A Carbon key code is an identifier, not a localized number.
+            // Formatting it as %u can add grouping separators.
+            s += L10n.text("Key%@", String(keyCode), language: language)
         }
         return s
     }

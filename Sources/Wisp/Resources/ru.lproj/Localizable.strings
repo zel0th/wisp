@@ -60,7 +60,7 @@
 "Internal error" = "Внутренняя ошибка";
 "Italic" = "Курсив";
 "Jump to “%@”" = "Перейти к «%@»";
-"Key%u" = "Клавиша %u";
+"Key%@" = "Клавиша %@";
 "Keyboard shortcuts and formatting" = "Сочетания клавиш и оформление";
 "Large Text" = "Крупный текст";
 "Largest Text" = "Самый крупный текст";
