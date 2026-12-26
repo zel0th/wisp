@@ -10,16 +10,19 @@ concurrency:
 jobs:
   universal-packaged-qa:
     if: github.repository == 'zel0th/wisp' && github.ref == 'refs/heads/codex/universal-packaged-qa'
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 25
     steps:
-      - name: Confirm GitHub-hosted macOS 26
+      - name: Confirm standard GitHub-hosted macOS 26 Intel
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(sw_vers -productVersion | cut -d. -f1)" = 26
+          test "$(uname -m)" = x86_64
+          uname -m
+          sw_vers
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -28,6 +31,10 @@ jobs:
           LATEST=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
           [ -n "$LATEST" ] && sudo xcode-select -s "$LATEST"
           swift --version
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          swiftc -print-target-info -target arm64-apple-macosx13.0
+          swiftc -print-target-info -target x86_64-apple-macosx13.0
       - name: Build exact source as universal bundle
         run: ./scripts/build-app.sh 0.0.0-ci
       - name: Check both architectures and ad-hoc signature
