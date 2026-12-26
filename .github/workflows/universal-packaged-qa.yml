@@ -1,0 +1,76 @@
+name: Universal packaged QA (fork only)
+on:
+  push:
+    branches: [codex/universal-packaged-qa]
+permissions:
+  contents: read
+concurrency:
+  group: universal-packaged-qa
+  cancel-in-progress: false
+jobs:
+  universal-packaged-qa:
+    if: github.repository == 'zel0th/wisp' && github.ref == 'refs/heads/codex/universal-packaged-qa'
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - name: Confirm GitHub-hosted macOS 26
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 26
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select newest Xcode
+        run: |
+          LATEST=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$LATEST" ] && sudo xcode-select -s "$LATEST"
+          swift --version
+      - name: Build exact source as universal bundle
+        run: ./scripts/build-app.sh 0.0.0-ci
+      - name: Check both architectures and ad-hoc signature
+        run: |
+          set -euo pipefail
+          lipo -info build/Wisp.app/Contents/MacOS/Wisp
+          lipo -info build/Wisp.app/Contents/MacOS/Wisp | grep -q arm64
+          lipo -info build/Wisp.app/Contents/MacOS/Wisp | grep -q x86_64
+          codesign --verify --deep --strict --verbose=2 build/Wisp.app
+      - name: Verify native lookup in packaged localization resources
+        run: |
+          set -euo pipefail
+          # Never launch Wisp's production UI or full --test in a packaged app:
+          # its bare-executable notification test explicitly expects a non-app bundle.
+          cat > "$RUNNER_TEMP/package-localization.swift" <<'SWIFT'
+          import Foundation
+          let path = CommandLine.arguments[1]
+          guard let resources = Bundle(path: path) else { fatalError("Missing packaged resource bundle") }
+          guard Set(resources.localizations).isSuperset(of: ["en", "ru"]) else {
+              fatalError("Missing packaged localizations")
+          }
+          func language(_ name: String) -> Bundle {
+              guard let path = resources.path(forResource: name, ofType: "lproj"), let bundle = Bundle(path: path) else {
+                  fatalError("Missing localization " + name)
+              }
+              return bundle
+          }
+          let en = language("en"), ru = language("ru")
+          func text(_ bundle: Bundle, _ key: String) -> String {
+              bundle.localizedString(forKey: key, value: key, table: nil)
+          }
+          precondition(text(en, "Open Wisp") == "Open Wisp")
+          precondition(text(ru, "Open Wisp") == "Открыть Wisp")
+          precondition(text(ru, "Couldn't keep a copy in History") == "Не удалось сохранить копию в истории")
+          precondition(text(ru, "Reminders in Russian — start a line with Напомни мне") == "Напоминания на русском — начните строку с «Напомни мне»")
+          precondition(String(format: text(ru, "Jump to “%@”"), locale: Locale(identifier: "ru"), arguments: ["Section 100%"]) == "Перейти к «Section 100%»")
+          let counts = [(0, "0 слов"), (1, "1 слово"), (2, "2 слова"), (4, "4 слова"),
+                        (5, "5 слов"), (11, "11 слов"), (14, "14 слов"), (21, "21 слово"),
+                        (22, "22 слова"), (25, "25 слов"), (111, "111 слов")]
+          for (count, expected) in counts {
+              let format = ru.localizedString(forKey: "words.count", value: "%lld words", table: nil)
+              precondition(String(format: format, locale: Locale(identifier: "ru"), arguments: [Int64(count)]) == expected, "Plural count " + String(count))
+          }
+          print("PASS: native Foundation lookup in packaged English/Russian resources and 11 Russian plurals")
+          SWIFT
+          swift "$RUNNER_TEMP/package-localization.swift" "$PWD/build/Wisp.app/Contents/Resources/Wisp_Wisp.bundle"
